@@ -603,11 +603,27 @@ export function ConfigApp({ variant }: ConfigAppProps) {
     return () => cancelAnimationFrame(raf);
   }, [pendingFocus, section]);
 
-  // Window close guard — prompt before closing with unsaved changes
+  // Window close guard — prompt before closing with unsaved changes.
+  //
+  // Registering onCloseRequested makes closing conditional on JS: Tauri
+  // stops closing the window natively and instead runs `await
+  // this.destroy()` itself once the handler returns without calling
+  // preventDefault(). That destroy() call needs `core:window:allow-destroy`
+  // in capabilities — without it the IPC is rejected by the ACL, nothing
+  // closes the window, and the app becomes unclosable except via Task
+  // Manager (no error surfaces, because Tauri's own internal call swallows
+  // it). The permission is granted in capabilities/default.json.
+  //
+  // Uses the dialog plugin's confirm() rather than window.confirm(), which
+  // is unreliable inside WebView2.
   useCloseRequested(
     async (event) => {
       if (isWeb || !isDirtyRef.current) return;
-      const ok = confirm("You have unsaved changes. Close anyway?");
+      const { confirm: tauriConfirm } = await import("@tauri-apps/plugin-dialog");
+      const ok = await tauriConfirm("You have unsaved changes. Close anyway?", {
+        title: "GSD Pi Config",
+        kind: "warning",
+      });
       if (!ok) event.preventDefault();
     },
     [isWeb],

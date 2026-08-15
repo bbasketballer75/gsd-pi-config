@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "GSD Pi Config",
-  "version": "1.1.6",
+  "version": "1.1.7",
   "identifier": "net.fluxlabs.gsd-pi-config",
   "build": {
     "frontendDist": "../dist",

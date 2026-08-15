@@ -1486,7 +1486,7 @@ dependencies = [
 
 [[package]]
 name = "gsd-pi-config"
-version = "1.1.6"
+version = "1.1.7"
 dependencies = [
  "dirs",
  "keyring",

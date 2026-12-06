@@ -125,8 +125,15 @@ describe("phase03 overlays OVL-01/02/03 source contracts", () => {
     expect(src).not.toMatch(
       /shortcutCtx\.current\.setPaletteOpen\(true\)/,
     );
-    // dirty confirms stay window.confirm (D-02, D-15) — no AlertDialog dump
-    expect(src).toMatch(/\bconfirm\s*\(/);
+    // Dirty confirms stay a plain OS dialog (D-02, D-15) — no AlertDialog dump.
+    // Routed through confirmDialog() rather than bare window.confirm(): under
+    // Tauri the latter is an async shim that returns a (always truthy) Promise,
+    // so `if (!confirm(...))` guards silently never fire.
+    expect(src).toMatch(/\bconfirmDialog\s*\(/);
     expect(src).not.toMatch(/AlertDialog/);
+    // Guard against regressing to a bare confirm() in this file. `\bconfirm\s*\(`
+    // does not match `confirmDialog(` (the next char is `D`, not `(` ), but it
+    // does match both `confirm(` and `window.confirm(`.
+    expect(src).not.toMatch(/\bconfirm\s*\(/);
   });
 });

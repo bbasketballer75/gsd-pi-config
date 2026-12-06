@@ -24,6 +24,7 @@ import { useDirty } from "./hooks/useDirty";
 import { useSidebarDrawerLayout } from "./hooks/useMediaQuery";
 import { useShortcuts } from "./lib/keyboard";
 import { useCloseRequested } from "./lib/tauriListeners";
+import { confirmDialog } from "./lib/confirmDialog";
 import { useConfigBackend } from "./platform/backend";
 import {
   checkForUpdate,
@@ -441,19 +442,24 @@ export function ConfigApp({ variant }: ConfigAppProps) {
     setSubmitOpen(true);
   }, [closeAllOverlays]);
 
-  const applyLoadedPreset = (
+  // Returns false when the user declined, so the calling modal can stay open
+  // instead of closing out from under an unanswered confirmation.
+  const applyLoadedPreset = async (
     loaded: GSDPreferences,
     meta?: { title?: string; slug?: string; description?: string },
-  ) => {
+  ): Promise<boolean> => {
+    // Blocked while the real documents failed to load: applying a preset over
+    // the reset-to-{} documents would make the next save overwrite the user's
+    // real configuration. Report false so the calling modal stays open.
     if (loadFailed) {
       setError(LOAD_FAILED_MESSAGE);
-      return;
+      return false;
     }
     if (anyDirty) {
-      const ok = confirm(
+      const ok = await confirmDialog(
         "You have unsaved changes. Replace the current configuration with this preset?",
       );
-      if (!ok) return;
+      if (!ok) return false;
     }
     setPrefs(loaded);
     if (isWeb) {
@@ -479,20 +485,24 @@ export function ConfigApp({ variant }: ConfigAppProps) {
       });
     }
     setError("");
+    return true;
   };
 
-  const applyImportedWorkspace = (data: ImportedWorkspace) => {
+  // Returns false when the user declined — see applyLoadedPreset.
+  const applyImportedWorkspace = async (data: ImportedWorkspace): Promise<boolean> => {
+    // Same block as applyLoadedPreset: an import must not be applied while the
+    // real documents failed to load.
     if (loadFailed) {
       setError(LOAD_FAILED_MESSAGE);
-      return;
+      return false;
     }
     if (anyDirty) {
-      const ok = confirm(
+      const ok = await confirmDialog(
         isWeb
           ? "You have unsaved changes. Replace the current editor session with imported files?"
           : "You have unsaved changes. Replace the current workspace with imported files?",
       );
-      if (!ok) return;
+      if (!ok) return false;
     }
     const nextPrefs = data.preferences ?? prefs;
     const nextModels = data.models ?? modelsDoc;
@@ -513,6 +523,7 @@ export function ConfigApp({ variant }: ConfigAppProps) {
       setFilePath(`Imported: ${names.join(", ")}`);
     }
     setError("");
+    return true;
   };
 
   const exportPreset = async () => {
@@ -635,11 +646,17 @@ export function ConfigApp({ variant }: ConfigAppProps) {
     return () => cancelAnimationFrame(raf);
   }, [pendingFocus, section]);
 
-  // Window close guard — prompt before closing with unsaved changes
+  // Window close guard — prompt before closing with unsaved changes.
+  //
+  // Registering onCloseRequested makes closing conditional on JS: Tauri no
+  // longer closes the window itself, it awaits this handler and then calls
+  // `window.destroy()` internally unless preventDefault() was called. That
+  // internal destroy needs `core:window:allow-destroy` in the capability set,
+  // otherwise the IPC is denied and the window can never close at all.
   useCloseRequested(
     async (event) => {
       if (isWeb || !isDirtyRef.current) return;
-      const ok = confirm("You have unsaved changes. Close anyway?");
+      const ok = await confirmDialog("You have unsaved changes. Close anyway?");
       if (!ok) event.preventDefault();
     },
     [isWeb],
@@ -662,18 +679,18 @@ export function ConfigApp({ variant }: ConfigAppProps) {
     }
   };
 
-  const selectScope = (s: Scope) => {
+  const selectScope = async (s: Scope) => {
     if (anyDirty) {
-      const ok = confirm("You have unsaved changes. Discard them and switch scope?");
+      const ok = await confirmDialog("You have unsaved changes. Discard them and switch scope?");
       if (!ok) return;
     }
     setScope(s);
     localStorage.setItem(LAST_SCOPE_KEY, s);
   };
 
-  const selectRecentProject = (path: string) => {
+  const selectRecentProject = async (path: string) => {
     if (anyDirty) {
-      const ok = confirm("You have unsaved changes. Discard them and switch project?");
+      const ok = await confirmDialog("You have unsaved changes. Discard them and switch project?");
       if (!ok) return;
     }
     setProjectPath(path);

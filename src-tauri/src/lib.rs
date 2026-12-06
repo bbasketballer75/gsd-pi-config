@@ -596,6 +596,24 @@ fn delete_key(name: String) -> Result<(), String> {
     }
 }
 
+/// Masked preview of a stored secret: an ellipsis plus its last 4 characters.
+///
+/// Values of 4 characters or fewer are hidden entirely (bare `…`) so a short
+/// secret is never echoed back in full — matching the web backend's
+/// `listKeyStatuses`.
+///
+/// Operates on `char`s rather than bytes — indexing a `String` by byte offset
+/// panics when the offset is not a UTF-8 character boundary, which is reachable
+/// here because key values are arbitrary user input.
+fn preview_suffix(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= 4 {
+        return "…".to_string();
+    }
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("…{}", tail)
+}
+
 #[tauri::command]
 fn list_key_statuses(names: Vec<String>) -> Result<Vec<KeyStatus>, String> {
     let mut result = Vec::with_capacity(names.len());
@@ -604,11 +622,12 @@ fn list_key_statuses(names: Vec<String>) -> Result<Vec<KeyStatus>, String> {
         let entry = current_keyring_entry(&name)?;
         match entry.get_password() {
             Ok(v) => {
-                let preview = if v.len() > 4 {
-                    Some(format!("…{}", &v[v.len().saturating_sub(4)..]))
-                } else {
-                    Some("…".to_string())
-                };
+                // Take the last 4 *characters*, not the last 4 bytes. Slicing
+                // by byte index panics when the boundary lands inside a
+                // multi-byte UTF-8 sequence, and a panic here takes out the
+                // whole API Keys screen (list_key_statuses is what populates
+                // it), permanently, for anyone with a non-ASCII value stored.
+                let preview = Some(preview_suffix(&v));
                 result.push(KeyStatus {
                     name,
                     is_set: true,
@@ -872,11 +891,20 @@ fn delete_agent(path: String) -> Result<(), String> {
 /// Check whether an external CLI is installed (e.g. claude, gcloud, gemini).
 #[tauri::command]
 fn check_cli_installed(binary: String) -> Result<bool, String> {
-    // Use `which` via shell command
-    let output = std::process::Command::new("which")
-        .arg(&binary)
+    // `which` does not exist on Windows — the lookup tool there is `where`.
+    // Using `which` unconditionally made every CLI report "not installed" on
+    // Windows, which surfaced as a permanent "Not found" badge plus install
+    // instructions even for CLIs the user already had on PATH.
+    let (program, args): (&str, Vec<&str>) = if cfg!(windows) {
+        ("where.exe", vec![binary.as_str()])
+    } else {
+        ("which", vec![binary.as_str()])
+    };
+
+    let output = std::process::Command::new(program)
+        .args(&args)
         .output()
-        .map_err(|e| format!("Failed to run which: {}", e))?;
+        .map_err(|e| format!("Failed to run {}: {}", program, e))?;
     Ok(output.status.success())
 }
 
@@ -918,6 +946,27 @@ fn list_mcp_server_names() -> Vec<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn preview_suffix_handles_multibyte_values_without_panicking() {
+        // Byte-slicing these at len-4 lands mid-character and panics.
+        assert_eq!(preview_suffix("sk-ant-abc123"), "…c123");
+        assert_eq!(preview_suffix("clé-café"), "…café");
+        assert_eq!(preview_suffix("キー値テスト"), "…値テスト");
+        assert_eq!(preview_suffix("token🔑"), "…ken🔑");
+    }
+
+    #[test]
+    fn preview_suffix_hides_short_values_entirely() {
+        // <= 4 chars must never be echoed back in full, however few bytes or
+        // however many bytes per char.
+        assert_eq!(preview_suffix(""), "…");
+        assert_eq!(preview_suffix("é"), "…");
+        assert_eq!(preview_suffix("abcd"), "…");
+        assert_eq!(preview_suffix("🔑🔑🔑🔑"), "…");
+        // 5 chars is the first length that reveals a suffix.
+        assert_eq!(preview_suffix("abcde"), "…bcde");
+    }
 
     #[test]
     fn redact_sensitive_scrubs_key_named_string_fields() {

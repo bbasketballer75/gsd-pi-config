@@ -34,11 +34,17 @@ export interface ConfigBackend {
     expectedMtimeMs: number,
     projectPath?: string,
   ): Promise<number>;
+  /**
+   * Returns the new staleness baseline for the caller to store, matching
+   * `saveModels`. On desktop this is the file's real on-disk mtime; on web,
+   * where there is no file, it is a monotonic stand-in and the value is not
+   * compared against anything.
+   */
   saveSettings(
     settings: Record<string, unknown>,
     expectedMtimeMs: number,
     projectPath?: string,
-  ): Promise<void>;
+  ): Promise<number>;
 
   importPresetDialog(): Promise<GSDPreferences | null>;
   exportPresetDialog(prefs: GSDPreferences): Promise<void>;

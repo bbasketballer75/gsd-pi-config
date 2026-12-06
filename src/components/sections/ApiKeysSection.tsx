@@ -173,7 +173,7 @@ const KEY_GROUPS: KeyGroup[] = [
   {
     id: "chinese",
     label: "Chinese Providers",
-    description: "Qwen, Z.AI, Moonshot",
+    description: "Qwen, Z.AI, Moonshot, MiniMax",
     keys: [
       {
         name: "DASHSCOPE_API_KEY",
@@ -192,6 +192,18 @@ const KEY_GROUPS: KeyGroup[] = [
         label: "Moonshot (Kimi)",
         description: "Kimi K2 Thinking, Coding",
         url: "https://platform.moonshot.cn/console/api-keys",
+      },
+      {
+        name: "MINIMAX_API_KEY",
+        label: "MiniMax",
+        description: "MiniMax-M3, M2.7, M2.7-highspeed (Anthropic-compatible)",
+        url: "https://platform.minimax.io",
+      },
+      {
+        name: "MINIMAX_CN_API_KEY",
+        label: "MiniMax CN",
+        description: "MiniMax China region endpoint",
+        url: "https://platform.minimax.io",
       },
     ],
   },

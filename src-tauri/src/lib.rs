@@ -884,6 +884,13 @@ fn check_cli_installed(binary: String) -> Result<bool, String> {
 /// (McpSection's allow/block lists). Not a config load — any failure (file
 /// missing, unreadable, malformed) yields an empty list rather than an error,
 /// since a missing suggestion source shouldn't block editing the section.
+///
+/// GSD Pi's own MCP loader reads `mcpServers ?? servers` (see
+/// `src/resources/extensions/mcp-client/manager.ts` in open-gsd/gsd-pi), so a
+/// valid config that only uses the `servers` fallback still registers servers.
+/// Mirror that here: fall back to `servers` only when `mcpServers` is absent or
+/// null, and require an object — a present-but-non-object `mcpServers` is
+/// rejected rather than silently replaced, exactly as upstream does.
 #[tauri::command]
 fn list_mcp_server_names() -> Vec<String> {
     let Some(home) = dirs::home_dir() else {
@@ -898,6 +905,8 @@ fn list_mcp_server_names() -> Vec<String> {
     };
     value
         .get("mcpServers")
+        .filter(|v| !v.is_null())
+        .or_else(|| value.get("servers"))
         .and_then(|v| v.as_object())
         .map(|m| m.keys().cloned().collect())
         .unwrap_or_default()

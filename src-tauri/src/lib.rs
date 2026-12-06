@@ -260,18 +260,26 @@ struct SkillInfo {
 fn skill_roots(project_path: Option<&str>) -> Vec<(PathBuf, &'static str)> {
     let mut roots: Vec<(PathBuf, &'static str)> = Vec::new();
 
-    // Global roots — both Claude and GSD conventions
+    // Global roots — both Claude and GSD conventions. `.gsd/agent/skills` is
+    // where the GSD Pi CLI itself actually installs and updates its skill
+    // library (confirmed: bundled skills and later additions carry different
+    // mtimes there), so it must be scanned alongside the older `.gsd/skills`
+    // convention or the library this section exists to manage stays invisible.
     if let Some(home) = dirs::home_dir() {
         roots.push((home.join(".claude").join("skills"), "global"));
         roots.push((home.join(".gsd").join("skills"), "global"));
+        roots.push((home.join(".gsd").join("agent").join("skills"), "global"));
     }
 
-    // Project roots (if a project is selected)
+    // Project roots (if a project is selected). The `.gsd/agent/skills`
+    // variant is included defensively to mirror the global convention —
+    // scanning a directory that doesn't exist is a no-op.
     if let Some(p) = project_path {
         if !p.is_empty() {
             let base = PathBuf::from(p);
             roots.push((base.join(".claude").join("skills"), "project"));
             roots.push((base.join(".gsd").join("skills"), "project"));
+            roots.push((base.join(".gsd").join("agent").join("skills"), "project"));
         }
     }
 
@@ -588,6 +596,24 @@ fn delete_key(name: String) -> Result<(), String> {
     }
 }
 
+/// Masked preview of a stored secret: an ellipsis plus its last 4 characters.
+///
+/// Values of 4 characters or fewer are hidden entirely (bare `…`) so a short
+/// secret is never echoed back in full — matching the web backend's
+/// `listKeyStatuses`.
+///
+/// Operates on `char`s rather than bytes — indexing a `String` by byte offset
+/// panics when the offset is not a UTF-8 character boundary, which is reachable
+/// here because key values are arbitrary user input.
+fn preview_suffix(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= 4 {
+        return "…".to_string();
+    }
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("…{}", tail)
+}
+
 #[tauri::command]
 fn list_key_statuses(names: Vec<String>) -> Result<Vec<KeyStatus>, String> {
     let mut result = Vec::with_capacity(names.len());
@@ -596,11 +622,12 @@ fn list_key_statuses(names: Vec<String>) -> Result<Vec<KeyStatus>, String> {
         let entry = current_keyring_entry(&name)?;
         match entry.get_password() {
             Ok(v) => {
-                let preview = if v.len() > 4 {
-                    Some(format!("…{}", &v[v.len().saturating_sub(4)..]))
-                } else {
-                    Some("…".to_string())
-                };
+                // Take the last 4 *characters*, not the last 4 bytes. Slicing
+                // by byte index panics when the boundary lands inside a
+                // multi-byte UTF-8 sequence, and a panic here takes out the
+                // whole API Keys screen (list_key_statuses is what populates
+                // it), permanently, for anyone with a non-ASCII value stored.
+                let preview = Some(preview_suffix(&v));
                 result.push(KeyStatus {
                     name,
                     is_set: true,
@@ -686,13 +713,23 @@ struct AgentInfo {
 
 fn agent_roots(project_path: Option<&str>) -> Vec<(PathBuf, &'static str)> {
     let mut roots: Vec<(PathBuf, &'static str)> = Vec::new();
+    // `.gsd/agent/agents` is where the GSD Pi CLI actually keeps its bundled
+    // subagent library (13 agents on the reference machine, confirmed present
+    // with the schema this scanner expects) — `.claude/agents` alone missed
+    // it entirely, including on a machine where `.claude/agents` doesn't
+    // exist at all. `.gsd/agents` is added alongside for the same reason
+    // skill_roots() covers both `.gsd/skills` and `.gsd/agent/skills`.
     if let Some(home) = dirs::home_dir() {
         roots.push((home.join(".claude").join("agents"), "global"));
+        roots.push((home.join(".gsd").join("agents"), "global"));
+        roots.push((home.join(".gsd").join("agent").join("agents"), "global"));
     }
     if let Some(p) = project_path {
         if !p.is_empty() {
             let base = PathBuf::from(p);
             roots.push((base.join(".claude").join("agents"), "project"));
+            roots.push((base.join(".gsd").join("agents"), "project"));
+            roots.push((base.join(".gsd").join("agent").join("agents"), "project"));
         }
     }
     roots
@@ -854,12 +891,53 @@ fn delete_agent(path: String) -> Result<(), String> {
 /// Check whether an external CLI is installed (e.g. claude, gcloud, gemini).
 #[tauri::command]
 fn check_cli_installed(binary: String) -> Result<bool, String> {
-    // Use `which` via shell command
-    let output = std::process::Command::new("which")
-        .arg(&binary)
+    // `which` does not exist on Windows — the lookup tool there is `where`.
+    // Using `which` unconditionally made every CLI report "not installed" on
+    // Windows, which surfaced as a permanent "Not found" badge plus install
+    // instructions even for CLIs the user already had on PATH.
+    let (program, args): (&str, Vec<&str>) = if cfg!(windows) {
+        ("where.exe", vec![binary.as_str()])
+    } else {
+        ("which", vec![binary.as_str()])
+    };
+
+    let output = std::process::Command::new(program)
+        .args(&args)
         .output()
-        .map_err(|e| format!("Failed to run which: {}", e))?;
+        .map_err(|e| format!("Failed to run {}: {}", program, e))?;
     Ok(output.status.success())
+}
+
+/// Registered MCP server names from `~/.gsd/mcp.json`, for suggestion UI only
+/// (McpSection's allow/block lists). Not a config load — any failure (file
+/// missing, unreadable, malformed) yields an empty list rather than an error,
+/// since a missing suggestion source shouldn't block editing the section.
+///
+/// GSD Pi's own MCP loader reads `mcpServers ?? servers` (see
+/// `src/resources/extensions/mcp-client/manager.ts` in open-gsd/gsd-pi), so a
+/// valid config that only uses the `servers` fallback still registers servers.
+/// Mirror that here: fall back to `servers` only when `mcpServers` is absent or
+/// null, and require an object — a present-but-non-object `mcpServers` is
+/// rejected rather than silently replaced, exactly as upstream does.
+#[tauri::command]
+fn list_mcp_server_names() -> Vec<String> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let path = home.join(".gsd").join("mcp.json");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    value
+        .get("mcpServers")
+        .filter(|v| !v.is_null())
+        .or_else(|| value.get("servers"))
+        .and_then(|v| v.as_object())
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default()
 }
 
 // ─── Tests ──────────────────────────────────────────────────────────────────
@@ -868,6 +946,27 @@ fn check_cli_installed(binary: String) -> Result<bool, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn preview_suffix_handles_multibyte_values_without_panicking() {
+        // Byte-slicing these at len-4 lands mid-character and panics.
+        assert_eq!(preview_suffix("sk-ant-abc123"), "…c123");
+        assert_eq!(preview_suffix("clé-café"), "…café");
+        assert_eq!(preview_suffix("キー値テスト"), "…値テスト");
+        assert_eq!(preview_suffix("token🔑"), "…ken🔑");
+    }
+
+    #[test]
+    fn preview_suffix_hides_short_values_entirely() {
+        // <= 4 chars must never be echoed back in full, however few bytes or
+        // however many bytes per char.
+        assert_eq!(preview_suffix(""), "…");
+        assert_eq!(preview_suffix("é"), "…");
+        assert_eq!(preview_suffix("abcd"), "…");
+        assert_eq!(preview_suffix("🔑🔑🔑🔑"), "…");
+        // 5 chars is the first length that reveals a suffix.
+        assert_eq!(preview_suffix("abcde"), "…bcde");
+    }
 
     #[test]
     fn redact_sensitive_scrubs_key_named_string_fields() {
@@ -1007,6 +1106,7 @@ pub fn run() {
             list_key_statuses,
             export_env_file,
             check_cli_installed,
+            list_mcp_server_names,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

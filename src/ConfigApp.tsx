@@ -50,6 +50,11 @@ const RECENT_PROJECTS_KEY = "gsd-pi-config.recent-projects";
 const LAST_SCOPE_KEY = "gsd-pi-config.last-scope";
 const LAST_PROJECT_KEY = "gsd-pi-config.last-project";
 
+// Shown whenever a config load failed. The documents are reset to {} in that
+// case, so any edit or save would write emptiness over the user's real files.
+const LOAD_FAILED_MESSAGE =
+  "Configuration failed to load — editing and saving are disabled until a reload succeeds.";
+
 function loadRecentProjects(): string[] {
   try {
     const stored = localStorage.getItem(RECENT_PROJECTS_KEY);
@@ -85,6 +90,11 @@ export function ConfigApp({ variant }: ConfigAppProps) {
   const [savedCount, setSavedCount] = useState(0);
   const [filePath, setFilePath] = useState("");
   const [error, setError] = useState("");
+  // True once a config load rejected (unreadable file / malformed JSON). While it
+  // is set, the editor is not rendered and every save entry point is a no-op, so
+  // an edit made against the reset-to-{} documents cannot overwrite the real,
+  // healthy configuration. Cleared by a successful reload.
+  const [loadFailed, setLoadFailed] = useState(false);
   const [pendingFocus, setPendingFocus] = useState<string | null>(null);
 
   const [scope, setScope] = useState<Scope>(() => {
@@ -184,6 +194,9 @@ export function ConfigApp({ variant }: ConfigAppProps) {
       nextModels: GSDModelsConfig,
       nextSettings: Record<string, unknown>,
     ) => {
+      // Save entry point: never write a draft while the real documents are
+      // unknown — that would replace them with an empty document.
+      if (loadFailed) return;
       await backend.savePreferences(nextPrefs, undefined);
       await backend.saveModels(nextModels, 0, undefined);
       await backend.saveSettings(nextSettings, 0, undefined);
@@ -191,7 +204,7 @@ export function ConfigApp({ variant }: ConfigAppProps) {
       setOriginalModels(JSON.stringify(nextModels));
       setOriginalSettings(JSON.stringify(nextSettings));
     },
-    [backend],
+    [backend, loadFailed],
   );
 
   const markWebWorkspace = useCallback((label: string) => {
@@ -203,6 +216,7 @@ export function ConfigApp({ variant }: ConfigAppProps) {
     try {
       setError("");
       const data = await backend.loadAll(activeProjectPath);
+      setLoadFailed(false);
       setPrefs(data.preferences);
       setOriginalPrefs(JSON.stringify(data.preferences));
       setFilePath(data.filePath);
@@ -225,6 +239,9 @@ export function ConfigApp({ variant }: ConfigAppProps) {
       }
     } catch (e) {
       setError(String(e));
+      // The documents below are placeholders, not the user's config. Block
+      // editing and saving until a reload succeeds.
+      setLoadFailed(true);
       setPrefs({});
       setOriginalPrefs("{}");
       setModelsDoc({});
@@ -241,6 +258,8 @@ export function ConfigApp({ variant }: ConfigAppProps) {
     if (scope === "global" || (scope === "project" && projectPath)) {
       load();
     } else {
+      // No load was attempted (project scope with no path yet) — nothing failed.
+      setLoadFailed(false);
       setPrefs({});
       setOriginalPrefs("{}");
       setFilePath("");
@@ -271,6 +290,11 @@ export function ConfigApp({ variant }: ConfigAppProps) {
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   const save = async () => {
+    if (loadFailed) {
+      setError(LOAD_FAILED_MESSAGE);
+      setStatus("error");
+      return;
+    }
     const count =
       dirtyPaths.length + (isModelsDirty ? 1 : 0) + (isSettingsDirty ? 1 : 0);
     setStatus("saving");
@@ -341,13 +365,13 @@ export function ConfigApp({ variant }: ConfigAppProps) {
     // through cleanPrefs (would prune empty permission arrays etc.).
     if (isSettingsDirty) {
       try {
-        await backend.saveSettings(
+        const newMtime = await backend.saveSettings(
           settingsDoc,
           settingsMtime,
           activeProjectPath,
         );
         setOriginalSettings(JSON.stringify(settingsDoc));
-        setSettingsMtime(Date.now());
+        setSettingsMtime(newMtime);
       } catch (e) {
         const msg = String(e);
         if (msg.includes("STALE:")) {
@@ -424,6 +448,13 @@ export function ConfigApp({ variant }: ConfigAppProps) {
     loaded: GSDPreferences,
     meta?: { title?: string; slug?: string; description?: string },
   ): Promise<boolean> => {
+    // Blocked while the real documents failed to load: applying a preset over
+    // the reset-to-{} documents would make the next save overwrite the user's
+    // real configuration. Report false so the calling modal stays open.
+    if (loadFailed) {
+      setError(LOAD_FAILED_MESSAGE);
+      return false;
+    }
     if (anyDirty) {
       const ok = await confirmDialog(
         "You have unsaved changes. Replace the current configuration with this preset?",
@@ -459,6 +490,12 @@ export function ConfigApp({ variant }: ConfigAppProps) {
 
   // Returns false when the user declined — see applyLoadedPreset.
   const applyImportedWorkspace = async (data: ImportedWorkspace): Promise<boolean> => {
+    // Same block as applyLoadedPreset: an import must not be applied while the
+    // real documents failed to load.
+    if (loadFailed) {
+      setError(LOAD_FAILED_MESSAGE);
+      return false;
+    }
     if (anyDirty) {
       const ok = await confirmDialog(
         isWeb
@@ -891,7 +928,7 @@ export function ConfigApp({ variant }: ConfigAppProps) {
                   variant="outline"
                   size="sm"
                   onClick={openImport}
-                  disabled={needsProjectSelection}
+                  disabled={needsProjectSelection || loadFailed}
                   title="Import preferences.md and optional models.json and settings.json from your computer"
                 >
                   Import
@@ -900,7 +937,7 @@ export function ConfigApp({ variant }: ConfigAppProps) {
                 <button
                   type="button"
                   onClick={openImport}
-                  disabled={needsProjectSelection}
+                  disabled={needsProjectSelection || loadFailed}
                   title="Import preferences.md and optional models.json and settings.json from your computer"
                   className={btn}
                 >
@@ -913,7 +950,7 @@ export function ConfigApp({ variant }: ConfigAppProps) {
                   variant="outline"
                   size="sm"
                   onClick={openLoad}
-                  disabled={needsProjectSelection}
+                  disabled={needsProjectSelection || loadFailed}
                   title="Load a preset from the gallery or a .preset.md file"
                 >
                   Load preset
@@ -922,7 +959,7 @@ export function ConfigApp({ variant }: ConfigAppProps) {
                 <button
                   type="button"
                   onClick={openLoad}
-                  disabled={needsProjectSelection}
+                  disabled={needsProjectSelection || loadFailed}
                   title="Load a preset from the gallery or a .preset.md file"
                   className={btn}
                 >
@@ -933,7 +970,7 @@ export function ConfigApp({ variant }: ConfigAppProps) {
                 <button
                   type="button"
                   onClick={exportPreset}
-                  disabled={needsProjectSelection}
+                  disabled={needsProjectSelection || loadFailed}
                   title="Export current preferences to a .preset.md file"
                   className={btn}
                 >
@@ -946,7 +983,7 @@ export function ConfigApp({ variant }: ConfigAppProps) {
                   variant="outline"
                   size="sm"
                   onClick={sharePreset}
-                  disabled={needsProjectSelection}
+                  disabled={needsProjectSelection || loadFailed}
                   title="Copy a redacted shareable YAML block to clipboard"
                 >
                   Share
@@ -955,7 +992,7 @@ export function ConfigApp({ variant }: ConfigAppProps) {
                 <button
                   type="button"
                   onClick={sharePreset}
-                  disabled={needsProjectSelection}
+                  disabled={needsProjectSelection || loadFailed}
                   title="Copy a redacted shareable YAML block to clipboard"
                   className={btn}
                 >
@@ -969,7 +1006,7 @@ export function ConfigApp({ variant }: ConfigAppProps) {
                     variant="outline"
                     size="sm"
                     onClick={exportPreset}
-                    disabled={needsProjectSelection}
+                    disabled={needsProjectSelection || loadFailed}
                     title="Export as .preset.md"
                   >
                     Export
@@ -979,7 +1016,7 @@ export function ConfigApp({ variant }: ConfigAppProps) {
                     variant="outline"
                     size="sm"
                     onClick={openSubmit}
-                    disabled={needsProjectSelection}
+                    disabled={needsProjectSelection || loadFailed}
                   >
                     Submit
                   </Button>
@@ -1008,12 +1045,15 @@ export function ConfigApp({ variant }: ConfigAppProps) {
                   onClick={save}
                   disabled={
                     status === "saving" ||
+                    loadFailed ||
                     needsProjectSelection ||
                     (isWeb ? !webWorkspaceReady : !anyDirty)
                   }
                   title="Download preferences.md, models.json, and settings.json to your computer"
                   variant={
-                    (isWeb ? webWorkspaceReady : anyDirty) && !needsProjectSelection
+                    (isWeb ? webWorkspaceReady : anyDirty) &&
+                    !needsProjectSelection &&
+                    !loadFailed
                       ? "default"
                       : "outline"
                   }
@@ -1032,11 +1072,14 @@ export function ConfigApp({ variant }: ConfigAppProps) {
                   onClick={save}
                   disabled={
                     status === "saving" ||
+                    loadFailed ||
                     needsProjectSelection ||
                     (isWeb ? !webWorkspaceReady : !anyDirty)
                   }
                   className={`tabular-nums ${
-                    (isWeb ? webWorkspaceReady : anyDirty) && !needsProjectSelection
+                    (isWeb ? webWorkspaceReady : anyDirty) &&
+                    !needsProjectSelection &&
+                    !loadFailed
                       ? btnPrimary
                       : `${btn} !bg-gsd-border !text-gsd-text-dim !border-transparent`
                   }`}
@@ -1125,6 +1168,20 @@ export function ConfigApp({ variant }: ConfigAppProps) {
               onUpload={openImport}
               onLoadPreset={openLoad}
             />
+          ) : loadFailed ? (
+            <div className="flex flex-col items-center justify-center h-full text-center">
+              <div className="text-4xl mb-3">⚠️</div>
+              <h2 className="text-lg font-semibold text-gsd-text mb-2">
+                Configuration failed to load
+              </h2>
+              <p className="text-sm text-gsd-text-dim mb-4 max-w-md">
+                Editing and saving stay disabled until a reload succeeds, so an edit
+                cannot overwrite your real configuration with an empty one.
+              </p>
+              <button type="button" onClick={() => void load()} className={btnPrimary}>
+                Reload
+              </button>
+            </div>
           ) : needsProjectSelection && !isLibrarySection ? (
             <div className="flex flex-col items-center justify-center h-full text-center">
               <div className="text-4xl mb-3">📁</div>

@@ -47,8 +47,8 @@ export const tauriBackend: ConfigBackend = {
     settings: Record<string, unknown>,
     expectedMtimeMs: number,
     projectPath?: string,
-  ): Promise<void> {
-    await tauriSaveSettings(settings, expectedMtimeMs, projectPath);
+  ): Promise<number> {
+    return tauriSaveSettings(settings, expectedMtimeMs, projectPath);
   },
 
   async importPresetDialog(): Promise<GSDPreferences | null> {
@@ -146,6 +146,10 @@ export const tauriBackend: ConfigBackend = {
 
   async checkCliInstalled(binary: string): Promise<boolean> {
     return invoke<boolean>("check_cli_installed", { binary });
+  },
+
+  async listMcpServerNames(): Promise<string[]> {
+    return invoke<string[]>("list_mcp_server_names");
   },
 
   async pickProjectDirectory(): Promise<string | null> {

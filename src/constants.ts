@@ -304,6 +304,24 @@ export const MODEL_CATALOG: readonly ProviderCatalog[] = [
       "kimi-coding",
     ],
   },
+  {
+    id: "minimax",
+    label: "MiniMax",
+    description: "Direct MiniMax API, Anthropic-compatible (requires MINIMAX_API_KEY)",
+    models: [
+      "MiniMax-M3",
+      "MiniMax-M2.7",
+      "MiniMax-M2.7-highspeed",
+    ],
+  },
+  {
+    id: "minimax-cn",
+    label: "MiniMax CN",
+    description: "MiniMax China region endpoint (requires MINIMAX_CN_API_KEY)",
+    models: [
+      "MiniMax-M2.7",
+    ],
+  },
 
   // ─── Local / self-hosted ─────────────────────────────────────────────
   {
